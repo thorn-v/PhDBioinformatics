@@ -9,7 +9,7 @@ out=${in%%_*}
 ## hard filtering
 bcftools filter -e 'FS>60.0 || SOR>3 || MQ<40 || MQRankSum<-12.5 || QD<2.0 || ReadPosRankSum<-8.0' ${in} |\
 bcftools filter -S . -e 'FMT/DP<3 | FMT/GQ<20' |\
-bcftools filter -g 2 -o |\
+bcftools filter -g 2 |\
 bcftools +fill-tags -o "${out}.hf.vcf" -- -t F_MISSING,AC_Hom,AC_Het,VAF #adds extra info
 #filter out any fixed sites and snps w/i 2bp of indel
 

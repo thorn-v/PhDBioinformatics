@@ -20,7 +20,7 @@ ACC=$(sed -n "${SLURM_ARRAY_TASK_ID}p" $config)
 #ref should be bwa index, samtools index, and gatk dict (have run housekeeping.sh)
 
 REF=~/PATH/TO/REF #### <<<---- put path to ref here
-chromList=chroms.list ### add chrom list here - should just have the chrom(s) or organelles you want to call for
+chromList=~/PATH/TO/chroms.list ### add chrom list here - should just have the chrom(s) or organelles you want to call for
 mitoName="NameOfMitochondriaChrom" #change this to be your mito chrom NCBI ID (should be the first thing after > in the fasta)
 wgsCutOff=0
 
