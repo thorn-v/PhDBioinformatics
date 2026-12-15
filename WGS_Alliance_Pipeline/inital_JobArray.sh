@@ -4,22 +4,22 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task 4 #haplotype caller can use up to 4, bwa can use more if needed
 #SBATCH --mem=8000M #Needs to be 4G abosulte min, realistically should be around 8G+ depending on depths.
-#SBATCH --time=300
+#SBATCH --time=120 # in mins: depends on how big your genome is and how many reads you have and how close to the reference it is.
 #SBATCH --array=1-??%100 # !! replace the ?? with the total number of samples you have (number of lines in your configfile). if you have less than 100 samples, remove the "%100"
 
 # this is run after sraSetUp.sh
+# ASSUMES you used sraSetUp.sh or have all your raw fastq files in a directory ./Raw_Fastqs
 
 #config file for accessions
 #should be a list of unique parts of file names for each sample - one per line
-config=~/scratch/PATH/TO/configfile.txt
+config=~/PATH/TO/configfile.txt
 # if your file is names something other than configfile.txt, then use your filename.
 
 # get the accession from the list
 ACC=$(sed -n "${SLURM_ARRAY_TASK_ID}p" $config)
 
 #ref should be bwa index, samtools index, and gatk dict (have run housekeeping.sh)
-
-REF=~/PATH/TO/REF #### <<<---- put path to ref here
+REF=~/PATH/TO/REF #### <<<---- put path to ref here, should be to the fasta file (.fasta or .fa), not just the folder
 
 ## Variables ##
 ploidy=1
@@ -41,13 +41,6 @@ fi
 #===========================================================================
 #                            QC and Trim
 #===========================================================================
-
-## Load Modules here ##
-
-module load fastp
-
-## ================= ##
-
 # ASSUMES you used sraSetUp.sh or have all your raw fastqfiles in a directory ./Raw_Fastqs
 
 ### Find R1 and R2 -----
@@ -73,11 +66,14 @@ else
 fi
 
 unset fileArray
-cd ..
+cd .. || exit
 
 ###------
 
 ### Fastp QC ------
+
+# load fastp module for trimming and filtering reads
+module load fastp
 
 mkdir -p Trimmed
 mkdir -p Fastp_Logs # will only make it if not already made (so needed for the first one)
@@ -117,7 +113,7 @@ R2=Trimmed/${ACC}_R2_trimmed.fastq.gz
 
 
 module load picard
-module load gatk
+module load gatk # make sure you have accepted the license agreement for gatk, otherwise it will not run
 module load samtools
 module load bwa
 
@@ -134,21 +130,27 @@ fi
 
 
 if [[ ! -e "${R2}" ]]; then # If it is not paired reads
-        #bam, w/ headers, exclude unmapped, include only greater len than $len (30 default), Skip alignments with MAPQ smaller than $qual (default 30), send unincluded to null
-        #need to add readgroups (-R) or gatk complains (unless already multi-lane)
+        
+        #Need to add read groups during mapping with BWA (-R) or gatk complains
+        #downlstream (we assume the sample is not multi-lane). 
+        #samtools options in order: bam, w/ headers, exclude unmapped, include
+        #only greater length than $len (30 default), Skip alignments with MAPQ
+        #smaller than $qual (default 30), send unmapped to null since we don't
+        #need those reads. 
         bwa mem "${REF}" "${R1}" -t ${SLURM_CPUS_PER_TASK} \
                 -R "@RG\tID:${ACC}\tSM:${ACC}" |\
                 samtools view -b -h -F 4 -m ${len} -q ${qual} -U /dev/null |\
                 samtools sort -o "MappedReads/${ACC}_sorted.bam" -
-                
-                java -jar $EBROOTPICARD/picard.jar MarkDuplicates \
-                               -I "MappedReads/${ACC}_sorted.bam" \
-                               -O "MappedReads/${ACC}_sorted-md.bam" \
-                               -M "MappedReads/${ACC}-md_metrics.txt"
+
+        # Mark PCR duplicates       
+        java -jar $EBROOTPICARD/picard.jar MarkDuplicates \
+                        -I "MappedReads/${ACC}_sorted.bam" \
+                        -O "MappedReads/${ACC}_sorted-md.bam" \
+                        -M "MappedReads/${ACC}-md_metrics.txt"
 
 fi
 
-if [[ -e "$R1" && -e "$R2" ]]; then # if paird
+if [[ -e "$R1" && -e "$R2" ]]; then # if paired
 
         bwa mem "${REF}" "${R1}" "${R2}" -t ${SLURM_CPUS_PER_TASK} \
                 -R "@RG\tID:${ACC}\tSM:${ACC}" |\
@@ -162,12 +164,26 @@ if [[ -e "$R1" && -e "$R2" ]]; then # if paird
 
 fi
 
+# make sure the bam file was created and remove intermediate file, if not exit
+# the script to make debugging easier
+if [[ ! -e "MappedReads/${ACC}_sorted-md.bam" ]]; then
+        echo "Something went wrong while mapping or de-duping, check it out ($(date +'%d/%m/%y %H+3:%M:%S'))"
+        exit 1
+else
+        rm "MappedReads/${ACC}_sorted.bam" # remove the intermediate bam file to save space
+fi
+
+### index the bam file so that gatk can use it for variant calling ###
 samtools index "MappedReads/${ACC}_sorted-md.bam"
 
 echo "Done Mapping / indexing"
 
-##### Processing ######
+##### Mapping Statistics ######
 
+# add a header to the combined coverage file only if it doesn't exist yet
+( set -o noclobber; printf "#Accession\tchromosome\tstartpos\tendpos\tnumreads\tcovbases\tcoverage\tmeandepth\tmeanbaseq\tmeanmapq\n" > combined_full_coverages.txt )
+
+# finds the coverage for each chromosome and outputs to a combined coverage file with the accession name in the first column
 samtools coverage -H "MappedReads/${ACC}_sorted-md.bam" |\
         awk -v s=${ACC} '{print s "\t" $0}' >> combined_full_coverages.txt
 
@@ -182,10 +198,16 @@ samtools coverage -H "MappedReads/${ACC}_sorted-md.bam" |\
 #                            Initial GVCF
 #---------------------------------------------------------------------------
 
+# NOTE: 
+# You can use the scatter/gather parallel option with SortVCF in the
+# gvcf_parallel.sh script instead if you have a large genome. for mitochondrial
+# genomes however, its not necessary since they are so small. 
+
+# To do so: delete the lines below and run gvcf_parallel.sh after you finish
+# running this script.
+
 ###### Varient Calling ########
 mkdir -p GVCFs
-
-#TODO change this to scatter/gather option with SortVCF in gvcf_parallel.sh
 
 # assumes gatk is in bin, if its not, manually set path here. !!!
 gatk --java-options "-Xmx${javamem}m" HaplotypeCaller \
